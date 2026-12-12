@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RuleCoach — Student Focus Workspace</title>
+  <link rel="preconnect" href="https://googleapis.com">
+  <link rel="preconnect" href="https://gstatic.com" crossorigin>
+  <link href="https://googleapis.com" rel="stylesheet">
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Top Navigation -->
+  <nav class="navbar">
+    <div class="nav-left">
+      <div class="logo-mark">⚡</div>
+      <span class="brand-name">RuleCoach</span>
+      <span class="pill-badge">Zero-AI Engine</span>
+    </div>
+
+    <div class="nav-right">
+      <div class="server-pill" title="Backend API Connection">
+        <span id="connDot" class="status-dot offline"></span>
+        <input id="apiUrl" type="text" value="http://127.0.0.1:8000" />
+        <button id="saveApiBtn" type="button">Sync</button>
+      </div>
+      <button id="openModalBtn" type="button" class="btn-primary">+ New Rule</button>
+    </div>
+  </nav>
+
+  <!-- Live Floating Alert Banner -->
+  <div id="liveToast" class="toast hidden"></div>
+
+  <main class="workspace">
+    <!-- Top Row: Live Telemetry & Focus Session Controls -->
+    <section class="session-banner">
+      <div class="session-info">
+        <div class="live-indicator">
+          <span id="sessionPulse" class="pulse-dot"></span>
+          <span id="sessionStatusText">SESSION IDLE</span>
+        </div>
+        <h1>Deep Work & Habit Guard</h1>
+        <p>Syncs with your OS desktop tracker, browser sensors, and mobile shortcuts to enforce your personal guardrails.</p>
+        <div class="session-controls">
+          <button id="toggleSessionBtn" type="button" class="btn-start">▶ Start Study Session</button>
+          <button id="enableNotifBtn" type="button" class="btn-ghost">🔔 Desktop Alerts</button>
+        </div>
+      </div>
+
+      <div class="telemetry-cards">
+        <div class="metric-tile tile-indigo">
+          <span class="metric-label">FOCUS TIMER</span>
+          <span class="metric-val mono" id="timerDisplay">00:00</span>
+          <span class="metric-sub">Active session</span>
+        </div>
+        <div class="metric-tile tile-rose">
+          <span class="metric-label">RULES TRIGGERED</span>
+          <span class="metric-val mono" id="triggeredTotalCount">0</span>
+          <span class="metric-sub">Total interventions</span>
+        </div>
+        <div class="metric-tile tile-amber">
+          <span class="metric-label">PASTES (5 MIN)</span>
+          <span class="metric-val mono" id="pasteCount">0</span>
+          <span class="metric-sub">metric: <code>paste_events_per_5min</code></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Bento Grid -->
+    <div class="bento-grid">
+      <!-- Left: Interactive Study Scratchpad (Real Paste & Scroll Sensor) -->
+      <section class="panel scratchpad-panel">
+        <div class="panel-header">
+          <div>
+            <h3>Study Scratchpad & Reading Zone</h3>
+            <span class="sub">Paste or scroll here during a session—RuleCoach tracks real behavior automatically.</span>
+          </div>
+          <span class="sensor-tag">● Live Sensors Active</span>
+        </div>
+        <textarea id="studyPad" placeholder="Start typing your study notes or paste code snippets here...&#10;&#10;• Start a Study Session and paste (Ctrl+V) multiple times to trigger a paste-burst rule.&#10;• Or run tracker.py in the background to monitor YouTube, VS Code, and global pastes across your whole laptop."></textarea>
+        <div class="pad-footer">
+          <span>Scroll/Drift Time: <strong id="scrollMinsDisplay" class="mono">0.0 min</strong></span>
+          <button type="button" class="btn-link" onclick="document.getElementById('studyPad').value=''">Clear Notes</button>
+        </div>
+      </section>
+
+      <!-- Middle: Active Guardrail Rules -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h3>Your Rules (<span id="ruleCount">0</span>)</h3>
+            <span class="sub">User-defined <code>If X → Do Y</code> guardrails</span>
+          </div>
+          <button id="refreshRulesBtn" type="button" class="icon-btn" title="Refresh">↻</button>
+        </div>
+        <div id="rulesList" class="scroll-list"></div>
+      </section>
+
+      <!-- Right: Live Triggered Nudge Feed -->
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <h3>Triggered Nudges</h3>
+            <span class="sub">Real-time intervention log from PostgreSQL</span>
+          </div>
+          <button id="refreshNudgesBtn" type="button" class="icon-btn" title="Refresh">↻</button>
+        </div>
+        <div id="nudgesList" class="scroll-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Modal for Creating Rules -->
+  <div id="ruleModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-top">
+        <h2>Define Personal Rule</h2>
+        <button id="closeModalBtn" type="button" class="icon-btn">✕</button>
+      </div>
+
+      <div class="preset-bar">
+        <span>Templates:</span>
+        <button type="button" class="chip" onclick="fillPreset('youtube')">YouTube Blocker</button>
+        <button type="button" class="chip" onclick="fillPreset('paste')">Anti Copy-Paste</button>
+        <button type="button" class="chip" onclick="fillPreset('scroll')">Scroll Limit</button>
+        <button type="button" class="chip" onclick="fillPreset('tab')">Tab Switch</button>
+      </div>
+
+      <form id="ruleForm">
+        <label>Rule Name
+          <input type="text" id="name" placeholder="e.g., No YouTube While Studying" required />
+        </label>
+
+        <div class="form-row">
+          <label>Metric (If X)
+            <input type="text" id="metric" placeholder="active_app" required />
+          </label>
+          <label>Operator
+            <select id="operator">
+              <option value="eq">== (eq)</option>
+              <option value="gte">&gt;= (gte)</option>
+              <option value="gt">&gt; (gt)</option>
+              <option value="neq">!= (neq)</option>
+              <option value="lt">&lt; (lt)</option>
+              <option value="lte">&lt;= (lte)</option>
+            </select>
+          </label>
+          <label>Threshold
+            <input type="text" id="threshold" placeholder="youtube or 15" required />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Context Filter (JSON)
+            <input type="text" id="contextFilter" placeholder='{"session_mode": "study"}' />
+          </label>
+          <label>Cooldown (Seconds)
+            <input type="number" id="cooldown" value="15" min="0" required />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Action (Do Y)
+            <select id="actionType">
+              <option value="ntfy_push">ntfy Push + Dashboard Nudge</option>
+              <option value="db_nudge">Dashboard Nudge Only</option>
+            </select>
+          </label>
+          <label>Alert Title
+            <input type="text" id="alertTitle" placeholder="Focus Check!" required />
+          </label>
+        </div>
+
+        <label>Nudge Message
+          <input type="text" id="alertMessage" placeholder="Close YouTube and get back to work!" required />
+        </label>
+
+        <div class="modal-actions">
+          <button type="button" id="cancelModalBtn" class="btn-ghost">Cancel</button>
+          <button type="submit" class="btn-primary">Create Rule</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

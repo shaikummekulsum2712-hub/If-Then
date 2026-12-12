@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     app_name: str = "RuleCoach"
     ntfy_base_url: str = "https://ntfy.sh"
     ntfy_timeout_seconds: float = 5.0
+    ntfy_topic: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -19,9 +20,10 @@ class Settings(BaseSettings):
     )
 
 
-@lru_cache
+@lru_cache # rather than opening env on disk on every call on api it stored settings object in ram
 def get_settings() -> Settings:
     return Settings()  # type: ignore
 
 
 settings = get_settings()
+

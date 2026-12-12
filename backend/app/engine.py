@@ -55,6 +55,15 @@ async def is_in_cooldown(db: AsyncSession, rule: Rule, now: datetime) -> bool:
     if last_triggered is None:
         return False
 
+    # Ensure timezone awareness (handles SQLite in tests & Postgres in production)
+    if last_triggered.tzinfo is None:
+        last_triggered = last_triggered.replace(tzinfo=timezone.utc)
+
+    return (now - last_triggered) < timedelta(seconds=rule.cooldown_seconds)
+
+
+    
+
     return (now - last_triggered) < timedelta(seconds=rule.cooldown_seconds)
 
 
