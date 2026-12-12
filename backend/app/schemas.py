@@ -22,7 +22,7 @@ class RuleCreate(BaseModel):
     )
 
     # Cooldown
-    cooldown_seconds: int = Field(default=900, ge=0, examples=[900])
+    cooldown_seconds: int = Field(default=600, ge=60, le=86400, examples=[600])
 
     # "Do Y" action
     action_type: AllowedAction = Field(..., examples=["ntfy_push"])
@@ -68,8 +68,24 @@ class EventEvaluationResponse(BaseModel):
 class TriggerLogResponse(BaseModel):
     id: int
     rule_id: int
+    rule_name: str
+    message: str
     event_payload: dict[str, Any]
     notification_status: str
     triggered_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# 4. Accounts
+class LoginIn(BaseModel):
+    username: str = Field(..., min_length=3, max_length=30, pattern=r"^[A-Za-z0-9_.]+$")
+    password: str = Field(..., min_length=8, max_length=100)
+
+
+class SignupIn(LoginIn):
+    tz_offset: int = Field(default=0, ge=-900, le=900)  # JS getTimezoneOffset()
+
+
+class FocusIn(BaseModel):
+    on: bool

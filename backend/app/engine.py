@@ -1,11 +1,18 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Rule, TriggerLog
+from app.models import PhoneSession, Rule, TriggerLog, Usage, User
 from app.notifier import send_ntfy_alert
 from app.schemas import TriggeredNudge
+
+# The timer and incoming requests take turns, so one rule can't fire twice at once
+lock = asyncio.Lock()
+
+# If the phone never says "closed" (died, no internet), forget the session after this
+MAX_SESSION = timedelta(hours=3)
 
 
 def evaluate_condition(actual: Any, operator: str, threshold: Any) -> bool:
@@ -38,77 +45,63 @@ def matches_context(metrics: dict[str, Any], context_filter: dict[str, Any] | No
     return all(metrics.get(key) == val for key, val in context_filter.items())
 
 
+def aware(moment: datetime) -> datetime:
+    """SQLite (tests) drops the timezone, Postgres keeps it."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def local_day(user: User, now: datetime) -> str:
+    return (now - timedelta(minutes=user.tz_offset)).date().isoformat()
+
+
+def session_mode(user: User) -> str:
+    return "study" if user.focus_since else "free"
+
+
 async def is_in_cooldown(db: AsyncSession, rule: Rule, now: datetime) -> bool:
     """Checks if this rule already triggered within its cooldown window."""
-    if rule.cooldown_seconds <= 0:
-        return False
-
     stmt = (
         select(TriggerLog.triggered_at)
         .where(TriggerLog.rule_id == rule.id)
         .order_by(desc(TriggerLog.triggered_at))
         .limit(1)
     )
-    result = await db.execute(stmt)
-    last_triggered = result.scalar_one_or_none()
-
+    last_triggered = (await db.execute(stmt)).scalar_one_or_none()
     if last_triggered is None:
         return False
-
-    # Ensure timezone awareness (handles SQLite in tests & Postgres in production)
-    if last_triggered.tzinfo is None:
-        last_triggered = last_triggered.replace(tzinfo=timezone.utc)
-
-    return (now - last_triggered) < timedelta(seconds=rule.cooldown_seconds)
+    return (now - aware(last_triggered)) < timedelta(seconds=rule.cooldown_seconds)
 
 
-    
-
-    return (now - last_triggered) < timedelta(seconds=rule.cooldown_seconds)
-
-
-async def process_event(db: AsyncSession, metrics: dict[str, Any]) -> tuple[int, list[TriggeredNudge]]:
-    """Evaluates all active rules against incoming event metrics."""
-    stmt = select(Rule).where(Rule.is_active.is_(True))
-    result = await db.execute(stmt)
-    active_rules = result.scalars().all()
+async def process_event(db: AsyncSession, user: User, metrics: dict[str, Any]) -> tuple[int, list[TriggeredNudge]]:
+    """Checks this person's rules against what is happening right now."""
+    stmt = select(Rule).where(Rule.user_key == user.key, Rule.is_active.is_(True))
+    active_rules = (await db.execute(stmt)).scalars().all()
 
     now = datetime.now(timezone.utc)
+    # The Focus button on the website decides the mode, not the sender
+    metrics = {**metrics, "session_mode": session_mode(user)}
     triggered_nudges: list[TriggeredNudge] = []
 
     for rule in active_rules:
-        # 1. Check if the event even contains the metric this rule watches
         if rule.metric not in metrics:
             continue
-
-        # 2. Check optional context filter (e.g., only during study mode)
         if not matches_context(metrics, rule.context_filter):
             continue
-
-        # 3. Evaluate If X condition
-        actual_value = metrics[rule.metric]
-        if not evaluate_condition(actual_value, rule.operator, rule.threshold):
+        if not evaluate_condition(metrics[rule.metric], rule.operator, rule.threshold):
             continue
-
-        # 4. Respect cooldown so we don't spam the user
         if await is_in_cooldown(db, rule, now):
             continue
 
-        # 5. Execute Do Y action
         if rule.action_type == "ntfy_push":
-            status = await send_ntfy_alert(rule.action_payload)
+            status = await send_ntfy_alert(
+                user.topic,
+                str(rule.action_payload.get("title") or rule.name),
+                str(rule.action_payload.get("message") or "One of your rules went off."),
+            )
         else:
             status = "logged"
 
-        # 6. Save TriggerLog in PostgreSQL
-        log_entry = TriggerLog(
-            rule_id=rule.id,
-            event_payload=metrics,
-            notification_status=status,
-            triggered_at=now,
-        )
-        db.add(log_entry)
-
+        db.add(TriggerLog(rule_id=rule.id, event_payload=metrics, notification_status=status, triggered_at=now))
         triggered_nudges.append(
             TriggeredNudge(
                 rule_id=rule.id,
@@ -119,7 +112,77 @@ async def process_event(db: AsyncSession, metrics: dict[str, Any]) -> tuple[int,
             )
         )
 
-    if triggered_nudges:
-        await db.commit()
-
+    await db.commit()
     return len(active_rules), triggered_nudges
+
+
+# ---------- Phone tracking ----------
+
+async def seconds_today(db: AsyncSession, user: User, app: str, now: datetime) -> int:
+    row = await db.get(Usage, (user.key, local_day(user, now), app))
+    return row.seconds if row else 0
+
+
+async def save_time(db: AsyncSession, user: User, session: PhoneSession, now: datetime) -> None:
+    """Adds a finished session to today's total."""
+    duration = now - aware(session.opened_at)
+    if duration > MAX_SESSION:  # we clearly missed the "closed" message, so don't count it
+        return
+    day = local_day(user, now)
+    row = await db.get(Usage, (user.key, day, session.app))
+    if not row:
+        row = Usage(user_key=user.key, day=day, app=session.app, seconds=0)
+        db.add(row)
+    row.seconds += int(duration.total_seconds())
+
+
+async def check_session(db: AsyncSession, user: User, session: PhoneSession) -> None:
+    """Works out how long the app has been open and runs the rules."""
+    now = datetime.now(timezone.utc)
+    current = (now - aware(session.opened_at)).total_seconds()
+    before = await seconds_today(db, user, session.app, now)
+    await process_event(db, user, {
+        "active_app": session.app,
+        "app_minutes": round(current / 60, 2),
+        "today_minutes": round((before + current) / 60, 2),
+    })
+
+
+async def phone_event(db: AsyncSession, user: User, app: str, state: str) -> None:
+    """The phone says an app was opened or closed."""
+    async with lock:
+        now = datetime.now(timezone.utc)
+        user.phone_seen_at = now
+        session = await db.get(PhoneSession, user.key)
+
+        if state == "open":
+            if session and session.app == app:
+                await db.commit()  # same app reported twice: keep the original start time
+                return
+            if session:
+                await save_time(db, user, session, now)
+                session.app, session.opened_at = app, now
+            else:
+                session = PhoneSession(user_key=user.key, app=app, opened_at=now)
+                db.add(session)
+            await db.commit()
+            await check_session(db, user, session)  # for "the moment I open it" rules
+        else:
+            # Switching Instagram -> YouTube can deliver "closed" just after "opened",
+            # so ignore a close that arrives within 3 seconds of an open
+            if session and now - aware(session.opened_at) > timedelta(seconds=3):
+                await save_time(db, user, session, now)
+                await db.delete(session)
+            await db.commit()
+
+
+async def tick(db: AsyncSession) -> None:
+    """Runs every few seconds: is anyone still sitting in an app?"""
+    async with lock:
+        for session in (await db.execute(select(PhoneSession))).scalars().all():
+            if datetime.now(timezone.utc) - aware(session.opened_at) > MAX_SESSION:
+                await db.delete(session)
+                await db.commit()
+                continue
+            user = await db.get(User, session.user_key)
+            await check_session(db, user, session)

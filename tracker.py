@@ -1,5 +1,6 @@
 import argparse
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -17,23 +18,27 @@ logging.basicConfig(
 )
 logger = logging.getLogger("RuleCoachTracker")
 
-# Map messy window titles to clean, deterministic app names
+# A window title is split into parts ("Video - YouTube - Google Chrome"), and a part
+# has to BE one of these names. So googling "quit instagram" doesn't count as Instagram.
 APP_ALIASES: dict[str, str] = {
     "youtube": "youtube",
     "instagram": "instagram",
+    "instagram photos and videos": "instagram",
     "reddit": "reddit",
     "twitter": "x",
-    "x.com": "x",
+    "x": "x",
     "netflix": "netflix",
+    "facebook": "facebook",
     "visual studio code": "vscode",
     "pycharm": "pycharm",
     "chatgpt": "chatgpt",
     "claude": "claude",
     "discord": "discord",
     "whatsapp": "whatsapp",
-    "chrome": "chrome",
-    "edge": "edge",
 }
+
+# A pause longer than this ends a scrolling streak (reels have long pauses between swipes)
+SCROLL_GAP_SECONDS = 60.0
 
 @dataclass
 class ActivityState:
@@ -54,25 +59,26 @@ class ActivityState:
     ctrl_pressed: bool = False
 
 class DesktopSensorAgent:
-    def __init__(self, api_url: str, session_mode: str, interval: float = 5.0):
+    def __init__(self, api_url: str, key: str, interval: float = 5.0):
         self.events_endpoint = f"{api_url.rstrip('/')}/events"
-        self.session_mode = session_mode
         self.interval = interval
         self.state = ActivityState()
         self.http = requests.Session()
+        self.http.headers["X-Key"] = key  # says whose rules to check
         self._running = False
 
     @staticmethod
     def _normalize_app_name(window_title: str) -> str:
-        title_lower = window_title.lower().strip()
-        if not title_lower:
+        title = window_title.lower().strip()
+        if not title:
             return "unknown"
-        for keyword, clean_name in APP_ALIASES.items():
-            if keyword in title_lower:
-                return clean_name
-        # Fallback: take the last segment after ' - ' (usually the app name on Windows)
-        parts = [p.strip() for p in title_lower.split(" - ") if p.strip()]
-        return parts[-1][:30] if parts else title_lower[:30]
+        if re.search(r"(: r/|- reddit)", title):
+            return "reddit"
+        parts = [re.sub(r"^\(\d+\+?\)\s*", "", p).strip() for p in re.split(r" [-–—|•/] ", title)]
+        for part in reversed(parts):
+            if part in APP_ALIASES:
+                return APP_ALIASES[part]
+        return parts[-1][:30]
 
     def _get_active_app(self) -> str:
         try:
@@ -111,8 +117,8 @@ class DesktopSensorAgent:
     def _on_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         now = time.time()
         with self.state.lock:
-            # If user paused scrolling for >20s, start a fresh scroll session
-            if self.state.scroll_started_at is None or (now - self.state.last_scroll_at) > 20.0:
+            # After a long pause, start a fresh scroll session
+            if self.state.scroll_started_at is None or (now - self.state.last_scroll_at) > SCROLL_GAP_SECONDS:
                 self.state.scroll_started_at = now
                 self.state.scroll_ticks = 0
             self.state.last_scroll_at = now
@@ -137,7 +143,7 @@ class DesktopSensorAgent:
             pastes_5min = len(self.state.paste_timestamps)
 
             # 3. Calculate active continuous scroll minutes
-            if self.state.scroll_started_at and (now - self.state.last_scroll_at) <= 20.0:
+            if self.state.scroll_started_at and (now - self.state.last_scroll_at) <= SCROLL_GAP_SECONDS:
                 scroll_minutes = round((now - self.state.scroll_started_at) / 60.0, 2)
             else:
                 self.state.scroll_started_at = None
@@ -149,7 +155,6 @@ class DesktopSensorAgent:
                 "app_minutes": app_minutes,
                 "scroll_minutes": scroll_minutes,
                 "paste_events_per_5min": pastes_5min,
-                "session_mode": self.session_mode,
             }
 
     def _push_event(self, metrics: dict[str, Any]) -> None:
@@ -181,9 +186,8 @@ class DesktopSensorAgent:
         kb_listener.start()
         mouse_listener.start()
         logger.info(
-            "🚀 RuleCoach Sensor Agent running | Target: %s | Mode: %s | Press Ctrl+C to stop",
+            "🚀 RuleCoach Sensor Agent running | Target: %s | Press Ctrl+C to stop",
             self.events_endpoint,
-            self.session_mode,
         )
 
         try:
@@ -202,9 +206,9 @@ class DesktopSensorAgent:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="RuleCoach Windows Desktop Activity Sensor")
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="Backend API base URL")
-    parser.add_argument("--mode", default="study", help="Current session context (e.g., study, work)")
+    parser.add_argument("--key", required=True, help="Your tracker key (website > Account)")
     parser.add_argument("--interval", type=float, default=5.0, help="Seconds between telemetry pushes")
     args = parser.parse_args()
 
-    agent = DesktopSensorAgent(api_url=args.url, session_mode=args.mode, interval=args.interval)
+    agent = DesktopSensorAgent(api_url=args.url, key=args.key, interval=args.interval)
     agent.start()

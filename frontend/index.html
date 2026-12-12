@@ -1,188 +1,128 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RuleCoach — Student Focus Workspace</title>
-  <link rel="preconnect" href="https://googleapis.com">
-  <link rel="preconnect" href="https://gstatic.com" crossorigin>
-  <link href="https://googleapis.com" rel="stylesheet">
-  <link rel="stylesheet" href="style.css" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbf5ea">
+  <title>If-Then</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Fraunces:opsz,wght@9..144,600;9..144,800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- Top Navigation -->
-  <nav class="navbar">
-    <div class="nav-left">
-      <div class="logo-mark">⚡</div>
-      <span class="brand-name">RuleCoach</span>
-      <span class="pill-badge">Zero-AI Engine</span>
-    </div>
+  <header>
+    <span class="brand">if<em>→</em>then</span>
+  </header>
 
-    <div class="nav-right">
-      <div class="server-pill" title="Backend API Connection">
-        <span id="connDot" class="status-dot offline"></span>
-        <input id="apiUrl" type="text" value="http://127.0.0.1:8000" />
-        <button id="saveApiBtn" type="button">Sync</button>
-      </div>
-      <button id="openModalBtn" type="button" class="btn-primary">+ New Rule</button>
-    </div>
-  </nav>
-
-  <!-- Live Floating Alert Banner -->
-  <div id="liveToast" class="toast hidden"></div>
-
-  <main class="workspace">
-    <!-- Top Row: Live Telemetry & Focus Session Controls -->
-    <section class="session-banner">
-      <div class="session-info">
-        <div class="live-indicator">
-          <span id="sessionPulse" class="pulse-dot"></span>
-          <span id="sessionStatusText">SESSION IDLE</span>
-        </div>
-        <h1>Deep Work & Habit Guard</h1>
-        <p>Syncs with your OS desktop tracker, browser sensors, and mobile shortcuts to enforce your personal guardrails.</p>
-        <div class="session-controls">
-          <button id="toggleSessionBtn" type="button" class="btn-start">▶ Start Study Session</button>
-          <button id="enableNotifBtn" type="button" class="btn-ghost">🔔 Desktop Alerts</button>
-        </div>
-      </div>
-
-      <div class="telemetry-cards">
-        <div class="metric-tile tile-indigo">
-          <span class="metric-label">FOCUS TIMER</span>
-          <span class="metric-val mono" id="timerDisplay">00:00</span>
-          <span class="metric-sub">Active session</span>
-        </div>
-        <div class="metric-tile tile-rose">
-          <span class="metric-label">RULES TRIGGERED</span>
-          <span class="metric-val mono" id="triggeredTotalCount">0</span>
-          <span class="metric-sub">Total interventions</span>
-        </div>
-        <div class="metric-tile tile-amber">
-          <span class="metric-label">PASTES (5 MIN)</span>
-          <span class="metric-val mono" id="pasteCount">0</span>
-          <span class="metric-sub">metric: <code>paste_events_per_5min</code></span>
-        </div>
-      </div>
-    </section>
-
-    <!-- Main Bento Grid -->
-    <div class="bento-grid">
-      <!-- Left: Interactive Study Scratchpad (Real Paste & Scroll Sensor) -->
-      <section class="panel scratchpad-panel">
-        <div class="panel-header">
-          <div>
-            <h3>Study Scratchpad & Reading Zone</h3>
-            <span class="sub">Paste or scroll here during a session—RuleCoach tracks real behavior automatically.</span>
-          </div>
-          <span class="sensor-tag">● Live Sensors Active</span>
-        </div>
-        <textarea id="studyPad" placeholder="Start typing your study notes or paste code snippets here...&#10;&#10;• Start a Study Session and paste (Ctrl+V) multiple times to trigger a paste-burst rule.&#10;• Or run tracker.py in the background to monitor YouTube, VS Code, and global pastes across your whole laptop."></textarea>
-        <div class="pad-footer">
-          <span>Scroll/Drift Time: <strong id="scrollMinsDisplay" class="mono">0.0 min</strong></span>
-          <button type="button" class="btn-link" onclick="document.getElementById('studyPad').value=''">Clear Notes</button>
-        </div>
-      </section>
-
-      <!-- Middle: Active Guardrail Rules -->
-      <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h3>Your Rules (<span id="ruleCount">0</span>)</h3>
-            <span class="sub">User-defined <code>If X → Do Y</code> guardrails</span>
-          </div>
-          <button id="refreshRulesBtn" type="button" class="icon-btn" title="Refresh">↻</button>
-        </div>
-        <div id="rulesList" class="scroll-list"></div>
-      </section>
-
-      <!-- Right: Live Triggered Nudge Feed -->
-      <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h3>Triggered Nudges</h3>
-            <span class="sub">Real-time intervention log from PostgreSQL</span>
-          </div>
-          <button id="refreshNudgesBtn" type="button" class="icon-btn" title="Refresh">↻</button>
-        </div>
-        <div id="nudgesList" class="scroll-list"></div>
-      </section>
-    </div>
+  <!-- First visit -->
+  <main id="welcome" class="hidden">
+    <h1>Your phone won't stop you.<br><em>Your own rules will.</em></h1>
+    <p class="lead">Make a rule like “if I'm on Instagram for 10 minutes, poke me”.</p>
+    <form id="loginForm" class="card">
+      <label class="line">username
+        <input id="username" autocomplete="username" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_.]+" autocapitalize="none">
+      </label>
+      <label class="line">password
+        <input id="password" type="password" autocomplete="current-password" required minlength="8" maxlength="100">
+      </label>
+      <button class="btn big" name="login">Log in</button>
+      <button class="btn big ghost" name="signup">Create account</button>
+      <p class="small">Password needs 8 characters or more. There's no reset yet, so remember it.</p>
+    </form>
   </main>
 
-  <!-- Modal for Creating Rules -->
-  <div id="ruleModal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-top">
-        <h2>Define Personal Rule</h2>
-        <button id="closeModalBtn" type="button" class="icon-btn">✕</button>
-      </div>
+  <!-- The app -->
+  <main id="app" class="hidden">
+    <section class="card hero">
+      <p class="small">Tracked screen time today</p>
+      <div class="total"><span id="totalMins">0</span> min</div>
+      <p id="heroNote" class="small"></p>
+      <div id="usage"></div>
+      <button id="focusBtn" class="btn big">Start focus time</button>
+    </section>
 
-      <div class="preset-bar">
-        <span>Templates:</span>
-        <button type="button" class="chip" onclick="fillPreset('youtube')">YouTube Blocker</button>
-        <button type="button" class="chip" onclick="fillPreset('paste')">Anti Copy-Paste</button>
-        <button type="button" class="chip" onclick="fillPreset('scroll')">Scroll Limit</button>
-        <button type="button" class="chip" onclick="fillPreset('tab')">Tab Switch</button>
-      </div>
-
+    <section class="card">
+      <h2>Make a rule</h2>
       <form id="ruleForm">
-        <label>Rule Name
-          <input type="text" id="name" placeholder="e.g., No YouTube While Studying" required />
+        <label class="line">If
+          <select id="type">
+            <option value="app">I stay on</option>
+            <option value="open">I open</option>
+            <option value="today">my total today on</option>
+            <option value="tab">I leave this tab while focusing</option>
+            <optgroup label="Laptop (needs tracker.py)">
+              <option value="scroll">I keep scrolling</option>
+              <option value="paste">I keep copy-pasting</option>
+            </optgroup>
+          </select>
         </label>
-
-        <div class="form-row">
-          <label>Metric (If X)
-            <input type="text" id="metric" placeholder="active_app" required />
-          </label>
-          <label>Operator
-            <select id="operator">
-              <option value="eq">== (eq)</option>
-              <option value="gte">&gt;= (gte)</option>
-              <option value="gt">&gt; (gt)</option>
-              <option value="neq">!= (neq)</option>
-              <option value="lt">&lt; (lt)</option>
-              <option value="lte">&lt;= (lte)</option>
-            </select>
-          </label>
-          <label>Threshold
-            <input type="text" id="threshold" placeholder="youtube or 15" required />
-          </label>
-        </div>
-
-        <div class="form-row">
-          <label>Context Filter (JSON)
-            <input type="text" id="contextFilter" placeholder='{"session_mode": "study"}' />
-          </label>
-          <label>Cooldown (Seconds)
-            <input type="number" id="cooldown" value="15" min="0" required />
-          </label>
-        </div>
-
-        <div class="form-row">
-          <label>Action (Do Y)
-            <select id="actionType">
-              <option value="ntfy_push">ntfy Push + Dashboard Nudge</option>
-              <option value="db_nudge">Dashboard Nudge Only</option>
-            </select>
-          </label>
-          <label>Alert Title
-            <input type="text" id="alertTitle" placeholder="Focus Check!" required />
-          </label>
-        </div>
-
-        <label>Nudge Message
-          <input type="text" id="alertMessage" placeholder="Close YouTube and get back to work!" required />
+        <label class="line" id="appLine">app
+          <select id="appName">
+            <option>instagram</option><option>youtube</option><option>snapchat</option>
+            <option>reddit</option><option>x</option><option>facebook</option>
+            <option value="">any tracked app</option><option value="other">something else…</option>
+          </select>
+          <input id="otherApp" class="hidden" placeholder="app name" maxlength="50">
         </label>
-
-        <div class="modal-actions">
-          <button type="button" id="cancelModalBtn" class="btn-ghost">Cancel</button>
-          <button type="submit" class="btn-primary">Create Rule</button>
-        </div>
+        <label class="line" id="numLine"><span id="numBefore">for</span>
+          <input id="num" type="number" min="1" max="600" value="10" inputmode="numeric">
+          <span id="numAfter">minutes</span>
+        </label>
+        <label class="line">then tell me
+          <input id="message" maxlength="200" required value="Hey. Put the phone down for a bit?">
+        </label>
+        <label class="line">and nag again every
+          <input id="every" type="number" min="1" max="1440" value="10" inputmode="numeric"> min
+        </label>
+        <label class="check" id="focusLine"><input id="focusOnly" type="checkbox"> only during focus time</label>
+        <button class="btn">Save rule</button>
       </form>
-    </div>
-  </div>
+    </section>
 
+    <section class="card">
+      <h2>Your rules</h2>
+      <div id="rules"></div>
+    </section>
+
+    <section class="card">
+      <h2>Times it caught you</h2>
+      <div id="nudges"></div>
+    </section>
+
+    <details class="card" id="setup">
+      <summary>Connect your Android phone <span id="phoneStatus" class="tag"></span></summary>
+      <ol>
+        <li>Install <b>ntfy</b> from the Play Store, tap +, and subscribe to this topic:
+          <div class="copy"><code id="topic"></code><button type="button" data-copy="topic">Copy</button></div>
+          <button type="button" id="testBtn" class="btn ghost">Send me a test</button>
+        </li>
+        <li>Install <b>MacroDroid</b> and give it the permissions it asks for.</li>
+        <li>Make one macro per app (start with Instagram).<br>
+          <b>Trigger:</b> Application Launched → Instagram.<br>
+          <b>Action:</b> HTTP Request (GET) with this link:
+          <div class="copy"><code id="openUrl"></code><button type="button" data-copy="openUrl">Copy</button></div>
+          For other apps change the last word (youtube, snapchat…).
+        </li>
+        <li>Make one more macro for leaving.<br>
+          <b>Triggers:</b> Application Closed → all those apps, and also Screen Off.<br>
+          <b>Action:</b> HTTP Request (GET):
+          <div class="copy"><code id="closeUrl"></code><button type="button" data-copy="closeUrl">Copy</button></div>
+        </li>
+        <li>In your phone's battery settings, set MacroDroid and ntfy to <b>Unrestricted</b>, or Android will quietly kill them.</li>
+      </ol>
+    </details>
+
+    <details class="card">
+      <summary>Account</summary>
+      <p>Logged in as <b id="who"></b></p>
+      <p class="small">Only for the laptop tracker (keep it private):</p>
+      <div class="copy"><code id="key"></code><button type="button" data-copy="key">Copy</button></div>
+      <button type="button" id="logoutBtn" class="btn ghost">Log out</button>
+    </details>
+  </main>
+
+  <div id="toast" class="hidden" role="status"></div>
   <script src="app.js"></script>
 </body>
 </html>

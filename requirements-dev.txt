@@ -1,0 +1,6 @@
+-r requirements.txt
+alembic
+pytest
+pytest-asyncio
+aiosqlite
+ruff

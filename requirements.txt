@@ -2,13 +2,5 @@ fastapi
 uvicorn[standard]
 sqlalchemy[asyncio]
 asyncpg
-alembic
 pydantic-settings
 httpx
-pytest
-ruff
-aiosqlite 
-pytest-asyncio
-pygetwindow 
-pynput
-requests 

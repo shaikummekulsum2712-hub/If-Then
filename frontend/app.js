@@ -1,321 +1,224 @@
-const apiUrlInput = document.getElementById("apiUrl");
-apiUrlInput.value = localStorage.getItem("rulecoach_api") || "http://127.0.0.1:8000";
+// The website and the API live on the same server, so no API address is needed
+const $ = (id) => document.getElementById(id);
+let key = localStorage.getItem("ifthen_key");
+let lastNudgeId = null;
+let focusOn = false;
+let lastLeft = 0;
 
-let sessionActive = false;
-let secondsElapsed = 0;
-let pasteTimestamps = [];
-let scrollSeconds = 0;
-let lastBlurSentAt = 0;
-let timerInterval = null;
-let latestNudgeId = null;
-
-function getApiUrl() {
-  return apiUrlInput.value.replace(/\/$/, "");
-}
-
-// Modal controls
-const modal = document.getElementById("ruleModal");
-document.getElementById("openModalBtn").onclick = () => modal.classList.remove("hidden");
-document.getElementById("closeModalBtn").onclick = () => modal.classList.add("hidden");
-document.getElementById("cancelModalBtn").onclick = () => modal.classList.add("hidden");
-
-document.getElementById("saveApiBtn").addEventListener("click", () => {
-  localStorage.setItem("rulecoach_api", getApiUrl());
-  checkHealthAndLoad();
-});
-
-// Subtle Web Audio chime when a rule nudges you
-function playChime() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-    gain.gain.setValueAtTime(0.12, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.35);
-  } catch {}
-}
-
-function triggerVisualNudge(nudge) {
-  playChime();
-  const toast = document.getElementById("liveToast");
-  const title = nudge.action_payload.title || nudge.rule_name;
-  const msg = nudge.action_payload.message || "Rule triggered!";
-  toast.innerHTML = `<strong>⚡ ${title}</strong><div style="font-size:0.84rem;opacity:0.9;margin-top:0.2rem">${msg}</div>`;
-  toast.classList.remove("hidden");
-  setTimeout(() => toast.classList.add("hidden"), 5000);
-
-  if ("Notification" in window && Notification.permission === "granted") {
-    new Notification(title, { body: msg });
-  }
-}
-
-document.getElementById("enableNotifBtn").addEventListener("click", async () => {
-  if ("Notification" in window) {
-    const perm = await Notification.requestPermission();
-    alert("Desktop notification status: " + perm);
-  }
-});
-
-// Start / Stop Study Session
-document.getElementById("toggleSessionBtn").addEventListener("click", (e) => {
-  sessionActive = !sessionActive;
-  const pulse = document.getElementById("sessionPulse");
-  const statusTxt = document.getElementById("sessionStatusText");
-
-  if (sessionActive) {
-    e.target.textContent = "⏹ End Study Session";
-    e.target.classList.add("running");
-    pulse.classList.add("active");
-    statusTxt.textContent = "LIVE TRACKING ACTIVE";
-    timerInterval = setInterval(() => {
-      secondsElapsed++;
-      const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, "0");
-      const secs = String(secondsElapsed % 60).padStart(2, "0");
-      document.getElementById("timerDisplay").textContent = `${mins}:${secs}`;
-    }, 1000);
-  } else {
-    e.target.textContent = "▶ Start Study Session";
-    e.target.classList.remove("running");
-    pulse.classList.remove("active");
-    statusTxt.textContent = "SESSION PAUSED";
-    clearInterval(timerInterval);
-  }
-});
-
-// SENSOR 1: Detects BOTH switching browser tabs AND clicking into any other window
-function handleFocusLoss() {
-  if (!sessionActive) return;
-  const now = Date.now();
-  if (now - lastBlurSentAt < 2000) return;
-  lastBlurSentAt = now;
-
-  sendActivityEvent({
-    tab_left: true,
-    session_mode: "study",
+async function api(path, method = "GET", body) {
+  const res = await fetch(path, {
+    method,
+    keepalive: method === "POST", // lets the "I left the tab" message get through
+    headers: { "Content-Type": "application/json", ...(key && { "X-Key": key }) },
+    body: body && JSON.stringify(body),
   });
+  if (res.status === 401 && key) { logout(); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || "Something went wrong");
+  return res.status === 204 ? null : res.json();
 }
 
-window.addEventListener("blur", handleFocusLoss);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) handleFocusLoss();
-});
-
-// SENSOR 2: Detects copy-paste bursts inside the Study Scratchpad
-document.getElementById("studyPad").addEventListener("paste", () => {
-  if (!sessionActive) return;
-  const now = Date.now();
-  pasteTimestamps.push(now);
-  pasteTimestamps = pasteTimestamps.filter((t) => now - t <= 5 * 60 * 1000);
-  document.getElementById("pasteCount").textContent = pasteTimestamps.length;
-
-  sendActivityEvent({
-    paste_events_per_5min: pasteTimestamps.length,
-    session_mode: "study",
-  });
-});
-
-// SENSOR 3: Tracks continuous scrolling inside the Study Scratchpad
-let lastScrollPing = 0;
-document.getElementById("studyPad").addEventListener("scroll", () => {
-  if (!sessionActive) return;
-  const now = Date.now();
-  if (now - lastScrollPing > 1000) {
-    lastScrollPing = now;
-    scrollSeconds += 1;
-    const mins = Number((scrollSeconds / 60).toFixed(2));
-    document.getElementById("scrollMinsDisplay").textContent = `${mins} min`;
-    if (scrollSeconds % 5 === 0) {
-      sendActivityEvent({ scroll_minutes: mins, session_mode: "study" });
-    }
-  }
-});
-
-// Rule Templates
-window.fillPreset = function(type) {
-  if (type === "youtube") {
-    document.getElementById("name").value = "No YouTube While Studying";
-    document.getElementById("metric").value = "active_app";
-    document.getElementById("operator").value = "eq";
-    document.getElementById("threshold").value = "youtube";
-    document.getElementById("contextFilter").value = '{"session_mode": "study"}';
-    document.getElementById("alertTitle").value = "YouTube Blocked";
-    document.getElementById("alertMessage").value = "Close YouTube until your study session finishes!";
-  } else if (type === "paste") {
-    document.getElementById("name").value = "Anti Copy-Paste Limit";
-    document.getElementById("metric").value = "paste_events_per_5min";
-    document.getElementById("operator").value = "gte";
-    document.getElementById("threshold").value = "5";
-    document.getElementById("contextFilter").value = '{"session_mode": "study"}';
-    document.getElementById("alertTitle").value = "Too Much Copy-Pasting";
-    document.getElementById("alertMessage").value = "Type it out yourself to learn it better!";
-  } else if (type === "scroll") {
-    document.getElementById("name").value = "Scroll Drift Alert";
-    document.getElementById("metric").value = "scroll_minutes";
-    document.getElementById("operator").value = "gte";
-    document.getElementById("threshold").value = "15";
-    document.getElementById("contextFilter").value = '{"session_mode": "study"}';
-    document.getElementById("alertTitle").value = "Stop Scrolling";
-    document.getElementById("alertMessage").value = "15+ minutes scrolled—take a quick break and refocus!";
-  } else if (type === "tab") {
-    document.getElementById("name").value = "Tab & Window Guard";
-    document.getElementById("metric").value = "tab_left";
-    document.getElementById("operator").value = "eq";
-    document.getElementById("threshold").value = "true";
-    document.getElementById("contextFilter").value = '{"session_mode": "study"}';
-    document.getElementById("alertTitle").value = "Focus Check!";
-    document.getElementById("alertMessage").value = "You switched away from your study workspace!";
-  }
-};
-
-function parseThreshold(raw) {
-  const trimmed = raw.trim();
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (!isNaN(trimmed) && trimmed !== "") return Number(trimmed);
-  return trimmed;
+// Builds elements with textContent, so nobody can sneak HTML in through a rule
+function el(tag, text = "", className = "") {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
 }
 
-document.getElementById("ruleForm").addEventListener("submit", async (e) => {
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => $("toast").classList.add("hidden"), 4000);
+}
+
+function show() {
+  $("welcome").classList.toggle("hidden", !!key);
+  $("app").classList.toggle("hidden", !key);
+}
+
+function logout() {
+  localStorage.removeItem("ifthen_key");
+  key = null;
+  lastNudgeId = null;
+  show();
+}
+
+// ---------- log in / sign up ----------
+$("loginForm").onsubmit = async (e) => {
   e.preventDefault();
-  const rawContext = document.getElementById("contextFilter").value.trim();
-  let contextFilter = null;
-  if (rawContext) {
-    try { contextFilter = JSON.parse(rawContext); }
-    catch { alert('Context Filter must be valid JSON, e.g. {"session_mode": "study"}'); return; }
-  }
-
-  const payload = {
-    name: document.getElementById("name").value,
-    metric: document.getElementById("metric").value,
-    operator: document.getElementById("operator").value,
-    threshold: parseThreshold(document.getElementById("threshold").value),
-    context_filter: contextFilter,
-    cooldown_seconds: Number(document.getElementById("cooldown").value),
-    action_type: document.getElementById("actionType").value,
-    action_payload: {
-      title: document.getElementById("alertTitle").value,
-      message: document.getElementById("alertMessage").value,
-    },
-  };
-
-  const res = await fetch(`${getApiUrl()}/rules`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-
-  if (res.ok) {
-    e.target.reset();
-    document.getElementById("cooldown").value = 15;
-    modal.classList.add("hidden");
-    loadRules();
-  }
-});
-
-async function sendActivityEvent(metricsObj) {
+  const path = e.submitter?.name === "signup" ? "/signup" : "/login";
   try {
-    const res = await fetch(`${getApiUrl()}/events`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ metrics: metricsObj }),
+    const user = await api(path, "POST", {
+      username: $("username").value.trim(),
+      password: $("password").value,
+      tz_offset: new Date().getTimezoneOffset(),
     });
-    const data = await res.json();
-    if (data.triggered_count > 0) {
-      data.nudges.forEach(triggerVisualNudge);
-      loadNudges();
-    }
-  } catch {}
-}
-
-async function loadRules() {
-  const list = document.getElementById("rulesList");
-  const res = await fetch(`${getApiUrl()}/rules`);
-  const rules = await res.json();
-  document.getElementById("ruleCount").textContent = rules.length;
-
-  if (rules.length === 0) {
-    list.innerHTML = `<div class="card-meta">No rules defined yet. Click <strong>+ New Rule</strong> in the top right to create one!</div>`;
-    return;
-  }
-
-  list.innerHTML = rules.map((r) => `
-    <div class="rule-card">
-      <div>
-        <div class="card-title">${r.name} <span class="pill-badge">${r.action_type}</span></div>
-        <div class="card-meta">
-          If <code>${r.metric} ${r.operator} ${JSON.stringify(r.threshold)}</code> • Cooldown ${r.cooldown_seconds}s<br/>
-          "${r.action_payload.title || ""}: ${r.action_payload.message || ""}"
-        </div>
-      </div>
-      <button class="btn-del" onclick="deleteRule(${r.id})">Delete</button>
-    </div>
-  `).join("");
-}
-
-window.deleteRule = async function(id) {
-  await fetch(`${getApiUrl()}/rules/${id}`, { method: "DELETE" });
-  loadRules();
+    key = user.key;
+    localStorage.setItem("ifthen_key", key);
+    $("password").value = "";
+    show();
+    $("setup").open = path === "/signup";
+    await refresh();
+  } catch (err) { toast(err.message); }
 };
 
-async function loadNudges() {
-  const list = document.getElementById("nudgesList");
-  const res = await fetch(`${getApiUrl()}/nudges?limit=50`);
-  const nudges = await res.json();
+$("logoutBtn").onclick = logout;
 
-  document.getElementById("triggeredTotalCount").textContent = nudges.length;
-
-  if (nudges.length > 0) {
-    const newest = nudges[0];
-    if (latestNudgeId !== null && newest.id > latestNudgeId) {
-      triggerVisualNudge({
-        rule_name: `Rule #${newest.rule_id}`,
-        action_payload: {
-          title: "RuleCoach Guardrail Triggered!",
-          message: `Detected: ${JSON.stringify(newest.event_payload)}`,
-        },
-      });
-    }
-    latestNudgeId = newest.id;
-  }
-
-  if (nudges.length === 0) {
-    list.innerHTML = `<div class="card-meta">No triggers recorded yet. Start a session or run tracker.py!</div>`;
-    return;
-  }
-
-  list.innerHTML = nudges.map((n) => `
-    <div class="nudge-card">
-      <div>
-        <div class="card-title">Rule #${n.rule_id} <span class="pill-badge">${n.notification_status}</span></div>
-        <div class="card-meta">
-          Captured: <code>${JSON.stringify(n.event_payload)}</code><br/>
-          ${new Date(n.triggered_at).toLocaleTimeString()}
-        </div>
-      </div>
-    </div>
-  `).join("");
+// ---------- drawing the screen ----------
+function ruleText(r) {
+  const app = r.context_filter?.active_app || "any tracked app";
+  const n = r.threshold;
+  const text = {
+    app_minutes: n === 0 ? `I open ${app}` : `I stay on ${app} for ${n} min`,
+    today_minutes: `${app} passes ${n} min today`,
+    tab_left: "I leave this tab while focusing",
+    scroll_minutes: `I scroll for ${n} min`,
+    paste_events_per_5min: `I paste ${n} times in 5 min`,
+  }[r.metric] || `${r.metric} ${r.operator} ${n}`;
+  const focus = r.context_filter?.session_mode && r.metric !== "tab_left" ? " (focus time)" : "";
+  return `If ${text}${focus}`;
 }
 
-async function checkHealthAndLoad() {
-  const dot = document.getElementById("connDot");
+function item(title, subtitle) {
+  const row = el("div", "", "item");
+  const words = el("div");
+  words.append(el("p", title), el("p", subtitle, "small"));
+  row.append(words);
+  return row;
+}
+
+async function refresh() {
+  if (!key) return;
+  const [me, rules, nudges] = await Promise.all([api("/me"), api("/rules"), api("/nudges?limit=15")]);
+
+  const apps = Object.entries(me.today).sort((a, b) => b[1] - a[1]);
+  const total = apps.reduce((sum, [, mins]) => sum + mins, 0);
+  $("totalMins").textContent = Math.round(total);
+  $("heroNote").textContent = me.open_app
+    ? `You're on ${me.open_app} right now 👀`
+    : me.nudges_today ? `Nudged ${me.nudges_today} time(s) today.` : "Clean so far.";
+  $("usage").replaceChildren(...apps.map(([name, mins]) => {
+    const row = el("div", "", "bar");
+    const fill = el("i");
+    fill.style.width = `${(mins / apps[0][1]) * 100}%`;
+    const track = el("span");
+    track.append(fill);
+    row.append(el("span", name), track, el("span", `${Math.round(mins)} min`));
+    return row;
+  }));
+
+  focusOn = me.focus_seconds !== null;
+  $("focusBtn").classList.toggle("on", focusOn);
+  $("focusBtn").textContent = focusOn
+    ? `Focusing for ${Math.floor(me.focus_seconds / 60)} min · tap to stop`
+    : "Start focus time";
+
+  $("rules").replaceChildren(...(rules.length ? rules.map((r) => {
+    const row = item(ruleText(r), `“${r.action_payload.message}” · again every ${Math.round(r.cooldown_seconds / 60)} min`);
+    const del = el("button", "Delete");
+    del.onclick = async () => { await api(`/rules/${r.id}`, "DELETE"); refresh(); };
+    row.append(del);
+    return row;
+  }) : [el("p", "Nothing yet. Make your first one above.", "small")]));
+
+  $("nudges").replaceChildren(...(nudges.length ? nudges.map((n) => item(
+    n.message || n.rule_name,
+    `${n.rule_name} · ${new Date(n.triggered_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
+      + (n.notification_status === "failed" ? " · push failed" : ""),
+  )) : [el("p", "Nothing so far. Nice.", "small")]));
+
+  const newest = nudges[0]?.id ?? 0;
+  if (lastNudgeId !== null && newest > lastNudgeId) toast(nudges[0].message);
+  lastNudgeId = newest;
+
+  $("who").textContent = me.username;
+  $("key").textContent = key;
+  $("topic").textContent = me.topic;
+  $("openUrl").textContent = `${location.origin}/phone/${me.phone_key}?state=open&app=instagram`;
+  $("closeUrl").textContent = `${location.origin}/phone/${me.phone_key}?state=close`;
+  $("phoneStatus").textContent = me.phone_connected ? "connected ✓" : "not yet";
+  $("phoneStatus").classList.toggle("ok", me.phone_connected);
+}
+
+// ---------- rule builder ----------
+const NEEDS_APP = ["app", "open", "today"];
+
+function updateForm() {
+  const type = $("type").value;
+  $("appLine").classList.toggle("hidden", !NEEDS_APP.includes(type));
+  $("otherApp").classList.toggle("hidden", $("appName").value !== "other");
+  $("numLine").classList.toggle("hidden", type === "open" || type === "tab");
+  $("focusLine").classList.toggle("hidden", type === "tab");
+  $("numBefore").textContent = type === "paste" ? "more than" : type === "today" ? "goes over" : "for";
+  $("numAfter").textContent = type === "paste" ? "times in 5 minutes" : "minutes";
+}
+$("type").onchange = $("appName").onchange = updateForm;
+
+$("ruleForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const type = $("type").value;
+  const n = Number($("num").value) || 10;
+  const picked = $("appName").value;
+  let app = picked === "other" ? $("otherApp").value.trim().toLowerCase() : picked;
+  if (NEEDS_APP.includes(type) && picked === "other" && !app) return toast("Type the app name");
+
+  const [metric, operator, threshold] = {
+    app: ["app_minutes", "gte", n],
+    open: ["app_minutes", "gte", 0],
+    today: ["today_minutes", "gte", n],
+    tab: ["tab_left", "eq", true],
+    scroll: ["scroll_minutes", "gte", n],
+    paste: ["paste_events_per_5min", "gte", n],
+  }[type];
+
+  const context = {};
+  if (NEEDS_APP.includes(type) && app) context.active_app = app;
+  if (type === "tab" || $("focusOnly").checked) context.session_mode = "study";
+
   try {
-    const res = await fetch(`${getApiUrl()}/health`);
-    dot.className = res.ok ? "status-dot online" : "status-dot offline";
-    if (res.ok) { loadRules(); loadNudges(); }
-  } catch {
-    dot.className = "status-dot offline";
-  }
+    const rule = {
+      name: "", metric, operator, threshold,
+      context_filter: Object.keys(context).length ? context : null,
+      cooldown_seconds: Math.max(1, Number($("every").value) || 10) * 60,
+      action_type: "ntfy_push",
+      action_payload: { title: "If-Then", message: $("message").value.trim() },
+    };
+    rule.name = ruleText(rule).slice(0, 100);
+    await api("/rules", "POST", rule);
+    toast("Rule saved");
+    await refresh();
+  } catch (err) { toast(err.message); }
+};
+
+// ---------- focus time + tab leaving ----------
+$("focusBtn").onclick = async () => {
+  await api("/focus", "POST", { on: !focusOn });
+  refresh();
+};
+
+function leftTab() {
+  if (!key || !focusOn || Date.now() - lastLeft < 2000) return;
+  lastLeft = Date.now();
+  api("/events", "POST", { metrics: { tab_left: true } }).catch(() => {});
 }
+document.addEventListener("visibilitychange", () => (document.hidden ? leftTab() : refresh()));
+window.addEventListener("blur", leftTab);
 
-setInterval(loadNudges, 5000);
+// ---------- misc ----------
+document.querySelectorAll("[data-copy]").forEach((btn) => {
+  btn.onclick = async () => {
+    await navigator.clipboard.writeText($(btn.dataset.copy).textContent);
+    toast("Copied");
+  };
+});
 
-document.getElementById("refreshRulesBtn").onclick = loadRules;
-document.getElementById("refreshNudgesBtn").onclick = loadNudges;
-checkHealthAndLoad();
+$("testBtn").onclick = async () => {
+  const { status } = await api("/test-push", "POST");
+  toast(status === "sent" ? "Sent! Check your phone." : "Couldn't send. Try again in a bit.");
+};
 
+updateForm();
+show();
+refresh().catch((e) => toast(e.message));
+setInterval(() => refresh().catch(() => {}), 10000);
